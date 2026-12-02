@@ -1,0 +1,74 @@
+# The Fife Gazette assistant, run on GitHub so it is always on.
+#
+# Lives in the PUBLIC repo conngrok/assistant-runner so the minutes are free.
+# It holds no code and no data: it checks out the PRIVATE source repo with a
+# secret and runs the bot once. Messages and replies live in the private
+# fife-notes-data repo. Logs are quiet (no message text).
+name: Assistant
+
+on:
+  schedule:
+    # Every 5 minutes, off the busy :00 / :05 marks. GitHub may run it late.
+    - cron: "2-59/5 * * * *"
+  workflow_dispatch:
+
+# One run at a time. A run that is waiting is kept, an older waiting one is replaced.
+concurrency:
+  group: assistant
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  assistant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ASSISTANT_QUIET: "1"
+      GH_TOKEN: ${{ secrets.GH_PAT }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
+      ASSISTANT_PASSWORD: ${{ secrets.ASSISTANT_PASSWORD }}
+      NOTES_SYNC_TOKEN: ${{ secrets.NOTES_SYNC_TOKEN }}
+    steps:
+      - name: Check out the private source
+        uses: actions/checkout@v4
+        with:
+          repository: conngrok/fife-gazette-source
+          token: ${{ secrets.GH_PAT }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Git identity for previews and merges
+        run: |
+          git config user.name "Fife Gazette Assistant"
+          git config user.email "assistant@users.noreply.github.com"
+
+      - name: Run the assistant once
+        run: python3 scripts/assistant_bot.py --once --remote-jobs
+
+  keepalive:
+    # GitHub switches scheduled workflows off after 60 days without activity in a public repo.
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Touch this repo about once a month
+        run: |
+          last=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          if [ $((now - last)) -gt $((25 * 86400)) ]; then
+            date -u +%Y-%m-%dT%H:%M:%SZ > keepalive.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add keepalive.txt
+            git commit -m "Monthly keepalive"
+            git push
+          fi
